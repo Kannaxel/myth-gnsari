@@ -1,9 +1,11 @@
 'use client';
 
-import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from 'react';
+import type { Session } from '@supabase/supabase-js';
 import { BUCKET, getSupabase } from '@/lib/supabase';
 import { compressImage, formatBytes, PRESETS, type Preset } from '@/lib/compress';
 import type { GalleryItem } from '@/lib/data';
+import { friendlyError } from '@/lib/admin';
 
 type Status = 'compressing' | 'ready' | 'uploading' | 'done' | 'error';
 
@@ -21,13 +23,31 @@ type Item = {
   error?: string;
 };
 
-const MAX_FILES = 10;
+type Album = { id: string; name: string };
+
+const MAX_FILES = 100;
 const MAX_INPUT_MB = 25;
 
 export default function UploadPanel({ onUploaded }: { onUploaded: (items: GalleryItem[]) => void }) {
   const supabase = getSupabase();
   const [items, setItems] = useState<Item[]>([]);
   const [preset, setPreset] = useState<Preset>('hemat');
+  const [session, setSession] = useState<Session | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [isUploader, setIsUploader] = useState<boolean | null>(null);
+  const [hasAccessRequest, setHasAccessRequest] = useState<boolean | null>(null);
+  const [requestBusy, setRequestBusy] = useState(false);
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [authMessage, setAuthMessage] = useState('');
+  const [accessError, setAccessError] = useState('');
+  const [albums, setAlbums] = useState<Album[]>([]);
+  const [albumId, setAlbumId] = useState('');
+  const [newAlbum, setNewAlbum] = useState('');
+  const [creatingAlbum, setCreatingAlbum] = useState(false);
   const [drag, setDrag] = useState(false);
   const [message, setMessage] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
@@ -35,6 +55,169 @@ export default function UploadPanel({ onUploaded }: { onUploaded: (items: Galler
   itemsRef.current = items;
 
   useEffect(() => () => itemsRef.current.forEach((i) => i.preview && URL.revokeObjectURL(i.preview)), []);
+
+  useEffect(() => {
+    if (!supabase) return;
+    let active = true;
+    supabase.auth.getSession().then(({ data, error }) => {
+      if (!active) return;
+      if (error) setAuthError(`Gagal memeriksa sesi: ${error.message}`);
+      setSession(data.session);
+      setAuthLoading(false);
+    }).catch((e) => {
+      if (!active) return;
+      setAuthError(`Gagal memeriksa sesi: ${e instanceof Error ? e.message : 'Terjadi kesalahan.'}`);
+      setAuthLoading(false);
+    });
+    const { data: subscription } = supabase.auth.onAuthStateChange((_event, currentSession) => {
+      setSession(currentSession);
+      setAuthError('');
+      setAuthMessage('');
+    });
+    return () => {
+      active = false;
+      subscription.subscription.unsubscribe();
+    };
+  }, [supabase]);
+
+  useEffect(() => {
+    if (!supabase || !session) {
+      setIsUploader(null);
+      setAccessError('');
+      return;
+    }
+    let active = true;
+    setIsUploader(null);
+    setHasAccessRequest(null);
+    setAccessError('');
+    Promise.all([
+      supabase.rpc('is_uploader'),
+      supabase.from('uploaders').select('approved').eq('user_id', session.user.id).maybeSingle(),
+    ]).then(([access, request]) => {
+      if (!active) return;
+      if (access.error) {
+        setAccessError(`Gagal memeriksa izin upload: ${friendlyError(access.error.message)}`);
+        setIsUploader(false);
+      } else {
+        setIsUploader(access.data === true);
+      }
+      if (request.error) {
+        setAccessError(`Gagal memeriksa permintaan akses: ${friendlyError(request.error.message)}`);
+      } else {
+        setHasAccessRequest(request.data !== null);
+      }
+    }).catch((e) => {
+      if (!active) return;
+      setAccessError(`Gagal memeriksa izin upload: ${e instanceof Error ? e.message : 'Terjadi kesalahan.'}`);
+      setIsUploader(false);
+      setHasAccessRequest(null);
+    });
+    return () => {
+      active = false;
+    };
+  }, [supabase, session]);
+
+  useEffect(() => {
+    if (!supabase || isUploader !== true) {
+      setAlbums([]);
+      setAlbumId('');
+      return;
+    }
+    void (async () => {
+      try {
+        const { data, error } = await supabase.from('albums').select('id, name').order('name');
+        if (error) {
+          setMessage(`Gagal memuat album: ${friendlyError(error.message)}`);
+          return;
+        }
+        const loaded = data as Album[];
+        setAlbums(loaded);
+        if (loaded.length) setAlbumId((current) => current || loaded[0].id);
+      } catch (e) {
+        setMessage(`Gagal memuat album: ${e instanceof Error ? e.message : 'Terjadi kesalahan.'}`);
+      }
+    })();
+  }, [supabase, isUploader]);
+
+  async function submitAuth(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!supabase) return;
+    setAuthError('');
+    setAuthMessage('');
+    setAuthBusy(true);
+    const normalizedEmail = email.trim().toLowerCase();
+    try {
+      if (authMode === 'login') {
+        const { error } = await supabase.auth.signInWithPassword({ email: normalizedEmail, password });
+        if (error) setAuthError('Login gagal. Periksa email dan password, lalu coba lagi.');
+        else setPassword('');
+      } else {
+        const { data, error } = await supabase.auth.signUp({ email: normalizedEmail, password });
+        if (error) {
+          setAuthError(error.message);
+        } else {
+          setPassword('');
+          setAuthMessage(
+            data.session
+              ? 'Akun berhasil dibuat. Upload tersedia setelah admin menyetujui akun ini.'
+              : 'Pendaftaran berhasil. Periksa email untuk konfirmasi, lalu tunggu persetujuan admin untuk upload.',
+          );
+        }
+      }
+    } catch (e) {
+      setAuthError(e instanceof Error ? e.message : 'Terjadi kesalahan saat autentikasi.');
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function signOut() {
+    if (!supabase) return;
+    try {
+      const { error } = await supabase.auth.signOut();
+      if (error) {
+        setAuthError(`Gagal keluar: ${error.message}`);
+        return;
+      }
+      setItems((current) => {
+        current.forEach((item) => item.preview && URL.revokeObjectURL(item.preview));
+        return [];
+      });
+      setMessage('');
+    } catch (e) {
+      setAuthError(`Gagal keluar: ${e instanceof Error ? e.message : 'Terjadi kesalahan.'}`);
+    }
+  }
+
+  async function requestUploadAccess() {
+    if (!supabase || !session) return;
+    if (!session.user.email) {
+      setAccessError('Akun Supabase ini tidak memiliki email untuk mengajukan izin.');
+      return;
+    }
+    setRequestBusy(true);
+    setAccessError('');
+    try {
+      const { error } = await supabase.from('uploaders').insert({
+        user_id: session.user.id,
+        email: session.user.email,
+        approved: false,
+      });
+      if (error) {
+        if (error.code === '23505') {
+          setHasAccessRequest(true);
+        } else {
+          setAccessError(`Gagal mengajukan akses: ${friendlyError(error.message)}`);
+        }
+      } else {
+        setHasAccessRequest(true);
+      }
+    } catch (e) {
+      setAccessError(`Gagal mengajukan akses: ${e instanceof Error ? e.message : 'Terjadi kesalahan.'}`);
+    } finally {
+      setRequestBusy(false);
+    }
+  }
 
   const patch = (id: string, p: Partial<Item>) =>
     setItems((list) => list.map((i) => (i.id === id ? { ...i, ...p } : i)));
@@ -66,6 +249,10 @@ export default function UploadPanel({ onUploaded }: { onUploaded: (items: Galler
 
   function addFiles(fileList: FileList | File[]) {
     setMessage('');
+    if (!albumId) {
+      setMessage('Pilih atau buat album sebelum menambahkan foto.');
+      return;
+    }
     const room = MAX_FILES - items.length;
     const picked = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
     if (picked.length === 0) {
@@ -109,15 +296,43 @@ export default function UploadPanel({ onUploaded }: { onUploaded: (items: Galler
     setItems((l) => l.filter((i) => i.id !== id));
   }
 
-  async function uploadAll() {
+  async function createAlbum() {
     if (!supabase) return;
+    const name = newAlbum.trim();
+    if (!name || name.length > 60) {
+      setMessage('Nama album harus berisi 1–60 karakter.');
+      return;
+    }
+
+    setCreatingAlbum(true);
+    setMessage('');
+    try {
+      const { data, error } = await supabase.from('albums').insert({ name }).select('id, name').single();
+      if (error) {
+        setMessage(`Gagal membuat album: ${friendlyError(error.message)}`);
+        return;
+      }
+      const album = data as Album;
+      setAlbums((current) => [...current, album].sort((a, b) => a.name.localeCompare(b.name)));
+      setAlbumId(album.id);
+      setNewAlbum('');
+      setMessage(`Album "${album.name}" berhasil dibuat.`);
+    } catch (e) {
+      setMessage(`Gagal membuat album: ${friendlyError(e instanceof Error ? e.message : 'Terjadi kesalahan.')}`);
+    } finally {
+      setCreatingAlbum(false);
+    }
+  }
+
+  async function uploadAll() {
+    if (!supabase || !albumId) return;
     setMessage('');
     const queue = items.filter((i) => i.status === 'ready' && i.blob);
     const added: GalleryItem[] = [];
 
     for (const it of queue) {
       patch(it.id, { status: 'uploading' });
-      const path = `${new Date().getFullYear()}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${it.ext}`;
+      const path = `albums/${albumId}/${new Date().getFullYear()}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${it.ext}`;
       const caption = it.caption.trim().slice(0, 60);
 
       const up = await supabase.storage.from(BUCKET).upload(path, it.blob!, {
@@ -135,6 +350,7 @@ export default function UploadPanel({ onUploaded }: { onUploaded: (items: Galler
         .from('photos')
         .insert({
           caption,
+          album_id: albumId,
           path,
           url: data.publicUrl,
           width: it.width,
@@ -181,10 +397,141 @@ export default function UploadPanel({ onUploaded }: { onUploaded: (items: Galler
     );
   }
 
+  if (authLoading) {
+    return (
+      <div className="upload-panel">
+        <h3>Tambah Foto</h3>
+        <p className="upload-hint">Memeriksa sesi Supabase…</p>
+      </div>
+    );
+  }
+
+  if (!session) {
+    return (
+      <div className="upload-panel upload-auth">
+        <h3>{authMode === 'login' ? 'Login untuk Upload' : 'Daftar Akun Upload'}</h3>
+        <p className="upload-hint">
+          Hanya email yang disetujui admin yang dapat mengunggah. Pendaftaran akun tidak otomatis memberi izin upload.
+        </p>
+        <form onSubmit={submitAuth}>
+          <label className="adm-field">
+            <span>Email</span>
+            <input
+              className="adm-input"
+              type="email"
+              autoComplete="email"
+              required
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+            />
+          </label>
+          <label className="adm-field">
+            <span>Password</span>
+            <input
+              className="adm-input"
+              type="password"
+              autoComplete={authMode === 'login' ? 'current-password' : 'new-password'}
+              minLength={6}
+              required
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+          </label>
+          {authError && <p className="adm-error" role="alert">{authError}</p>}
+          {authMessage && <p className="upload-msg" role="status">{authMessage}</p>}
+          <div className="upload-auth-actions">
+            <button type="submit" className="btn" disabled={authBusy}>
+              {authBusy ? 'Tunggu…' : authMode === 'login' ? 'Login' : 'Daftar'}
+            </button>
+            <button
+              type="button"
+              className="adm-btn"
+              disabled={authBusy}
+              onClick={() => {
+                setAuthMode((mode) => mode === 'login' ? 'register' : 'login');
+                setAuthError('');
+                setAuthMessage('');
+              }}
+            >
+              {authMode === 'login' ? 'Buat Akun' : 'Sudah Punya Akun? Login'}
+            </button>
+          </div>
+        </form>
+      </div>
+    );
+  }
+
+  if (isUploader === null) {
+    return (
+      <div className="upload-panel">
+        <h3>Tambah Foto</h3>
+        <p className="upload-hint">Memeriksa izin upload…</p>
+      </div>
+    );
+  }
+
+  if (!isUploader) {
+    return (
+      <div className="upload-panel">
+        <h3>Akun Belum Diizinkan</h3>
+        <p className="upload-hint">
+          Login sebagai <b>{session.user.email}</b>, tetapi akun ini belum disetujui untuk upload oleh admin.
+        </p>
+        {authError && <p className="adm-error" role="alert">{authError}</p>}
+        {accessError && <p className="adm-error" role="alert">{accessError}</p>}
+        {hasAccessRequest === null && !accessError && <p className="upload-hint">Memeriksa permintaan akses…</p>}
+        {hasAccessRequest && <p className="upload-hint">Permintaan akses sudah dikirim dan menunggu persetujuan admin.</p>}
+        {hasAccessRequest === false && !accessError && (
+          <button type="button" className="btn" disabled={requestBusy} onClick={requestUploadAccess}>
+            {requestBusy ? 'Mengirim…' : 'Ajukan Izin Upload'}
+          </button>
+        )}
+        <button type="button" className="adm-btn" onClick={signOut}>Keluar</button>
+      </div>
+    );
+  }
+
   return (
     <div className="upload-panel">
       <h3>Tambah Foto</h3>
       <p className="upload-hint">Foto otomatis dikecilkan di perangkatmu sebelum diunggah, jadi hemat kuota.</p>
+      {authError && <p className="adm-error" role="alert">{authError}</p>}
+      {accessError && <p className="adm-error" role="alert">{accessError}</p>}
+      <div className="upload-auth-actions">
+        <span className="upload-hint">Login sebagai <b>{session.user.email}</b></span>
+        <button type="button" className="adm-btn" onClick={signOut}>Keluar</button>
+      </div>
+
+      <div className="upload-row">
+        <label className="upload-field">
+          <span>Album</span>
+          <select value={albumId} onChange={(e) => setAlbumId(e.target.value)} disabled={albums.length === 0}>
+            {albums.length === 0 && <option value="">Belum ada album</option>}
+            {albums.map((album) => (
+              <option key={album.id} value={album.id}>
+                {album.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      <div className="upload-row album-create">
+        <label className="upload-field">
+          <span>Buat album baru</span>
+          <input
+            className="adm-input"
+            type="text"
+            maxLength={60}
+            value={newAlbum}
+            placeholder="Nama album"
+            onChange={(e) => setNewAlbum(e.target.value)}
+          />
+        </label>
+        <button type="button" className="adm-btn" disabled={creatingAlbum || !newAlbum.trim()} onClick={createAlbum}>
+          {creatingAlbum ? 'Membuat…' : 'Buat Album'}
+        </button>
+      </div>
 
       <div className="upload-row">
         <label className="upload-field">
@@ -207,11 +554,12 @@ export default function UploadPanel({ onUploaded }: { onUploaded: (items: Galler
         }}
         onDragLeave={() => setDrag(false)}
         onDrop={onDrop}
-        onClick={() => inputRef.current?.click()}
+        onClick={() => albumId && inputRef.current?.click()}
         role="button"
         tabIndex={0}
+        aria-disabled={!albumId}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
+          if (albumId && (e.key === 'Enter' || e.key === ' ')) {
             e.preventDefault();
             inputRef.current?.click();
           }
@@ -219,7 +567,7 @@ export default function UploadPanel({ onUploaded }: { onUploaded: (items: Galler
       >
         <strong>Pilih foto atau seret ke sini</strong>
         <small>Maks {MAX_FILES} foto sekali upload</small>
-        <input ref={inputRef} type="file" accept="image/*" multiple hidden onChange={onPick} />
+        <input ref={inputRef} type="file" accept="image/*" multiple hidden disabled={!albumId} onChange={onPick} />
       </div>
 
       {items.length > 0 && (
@@ -275,7 +623,7 @@ export default function UploadPanel({ onUploaded }: { onUploaded: (items: Galler
       )}
 
       {items.length > 0 && (
-        <button type="button" className="btn" disabled={busy || readyCount === 0} onClick={uploadAll}>
+        <button type="button" className="btn" disabled={busy || readyCount === 0 || !albumId} onClick={uploadAll}>
           {busy ? 'Tunggu sebentar…' : `Upload ${readyCount} foto`}
         </button>
       )}

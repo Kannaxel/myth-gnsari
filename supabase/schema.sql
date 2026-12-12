@@ -23,12 +23,91 @@ $$;
 revoke all on function public.is_admin() from public;
 grant execute on function public.is_admin() to anon, authenticated;
 
+-- Permintaan upload terikat pada ID akun Supabase; hanya admin yang dapat menyetujui.
+create table if not exists public.uploaders (
+  user_id     uuid primary key references auth.users(id) on delete cascade,
+  email       text not null,
+  approved    boolean not null default false,
+  created_at  timestamptz not null default now()
+);
+alter table public.uploaders enable row level security;
+revoke all on public.uploaders from anon, authenticated;
+grant select, insert, delete on public.uploaders to authenticated;
+grant update on public.uploaders to authenticated;
+
+drop policy if exists "uploaders_select_admin" on public.uploaders;
+create policy "uploaders_select_admin" on public.uploaders
+  for select to authenticated using (public.is_admin() or user_id = auth.uid());
+
+drop policy if exists "uploaders_insert_admin" on public.uploaders;
+drop policy if exists "uploaders_insert_request" on public.uploaders;
+create policy "uploaders_insert_request" on public.uploaders
+  for insert to authenticated
+  with check (
+    user_id = auth.uid()
+    and approved = false
+    and lower(email) = lower(auth.jwt() ->> 'email')
+  );
+
+drop policy if exists "uploaders_delete_admin" on public.uploaders;
+create policy "uploaders_delete_admin" on public.uploaders
+  for delete to authenticated using (public.is_admin());
+
+drop policy if exists "uploaders_update_admin" on public.uploaders;
+create policy "uploaders_update_admin" on public.uploaders
+  for update to authenticated using (public.is_admin()) with check (public.is_admin());
+
+create or replace function public.is_uploader()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select public.is_admin() or exists (
+    select 1
+    from public.uploaders u
+    where u.user_id = auth.uid() and u.approved
+  );
+$$;
+revoke all on function public.is_uploader() from public;
+grant execute on function public.is_uploader() to authenticated;
+
 -- =====================================================================
--- 1) GALERI (foto upload pengunjung)
+-- 1) ALBUM & GALERI (foto upload pengunjung)
 -- =====================================================================
+create table if not exists public.albums (
+  id          uuid primary key default gen_random_uuid(),
+  name        text not null unique check (char_length(name) between 1 and 60),
+  created_at  timestamptz not null default now()
+);
+alter table public.albums enable row level security;
+
+grant select on public.albums to anon, authenticated;
+revoke insert on public.albums from anon;
+grant insert on public.albums to authenticated;
+grant update, delete on public.albums to authenticated;
+
+drop policy if exists "albums_select_public" on public.albums;
+create policy "albums_select_public" on public.albums for select using (true);
+
+drop policy if exists "albums_insert_public" on public.albums;
+drop policy if exists "albums_insert_uploader" on public.albums;
+create policy "albums_insert_uploader" on public.albums
+  for insert to authenticated with check (public.is_uploader());
+
+drop policy if exists "albums_update_admin" on public.albums;
+create policy "albums_update_admin" on public.albums
+  for update to authenticated using (public.is_admin()) with check (public.is_admin());
+
+drop policy if exists "albums_delete_admin" on public.albums;
+create policy "albums_delete_admin" on public.albums
+  for delete to authenticated using (public.is_admin());
+
 create table if not exists public.photos (
   id          uuid primary key default gen_random_uuid(),
   caption     text not null default '' check (char_length(caption) <= 60),
+  album_id    uuid references public.albums(id) on delete set null,
   path        text not null unique,
   url         text not null,
   width       int,
@@ -36,20 +115,31 @@ create table if not exists public.photos (
   size_bytes  int,
   created_at  timestamptz not null default now()
 );
+alter table public.photos
+  add column if not exists album_id uuid references public.albums(id) on delete set null;
 alter table public.photos enable row level security;
 
-grant select, insert on public.photos to anon, authenticated;
+grant select on public.photos to anon, authenticated;
+revoke insert on public.photos from anon;
+grant insert on public.photos to authenticated;
 grant delete on public.photos to authenticated;
+grant update on public.photos to authenticated;
 
 drop policy if exists "photos_select_public" on public.photos;
 create policy "photos_select_public" on public.photos for select using (true);
 
 drop policy if exists "photos_insert_public" on public.photos;
-create policy "photos_insert_public" on public.photos for insert with check (true);
+drop policy if exists "photos_insert_uploader" on public.photos;
+create policy "photos_insert_uploader" on public.photos
+  for insert to authenticated with check (public.is_uploader());
 
 drop policy if exists "photos_delete_admin" on public.photos;
 create policy "photos_delete_admin" on public.photos
   for delete to authenticated using (public.is_admin());
+
+drop policy if exists "photos_update_admin" on public.photos;
+create policy "photos_update_admin" on public.photos
+  for update to authenticated using (public.is_admin()) with check (public.is_admin());
 
 -- =====================================================================
 -- 2) MOMEN SOROTAN (slideshow) - hanya admin yang bisa mengubah
@@ -126,8 +216,9 @@ create policy "gallery_read" on storage.objects
   for select using (bucket_id = 'gallery');
 
 drop policy if exists "gallery_upload" on storage.objects;
-create policy "gallery_upload" on storage.objects
-  for insert with check (bucket_id = 'gallery');
+drop policy if exists "gallery_upload_approved" on storage.objects;
+create policy "gallery_upload_approved" on storage.objects
+  for insert to authenticated with check (bucket_id = 'gallery' and public.is_uploader());
 
 drop policy if exists "gallery_admin_delete" on storage.objects;
 create policy "gallery_admin_delete" on storage.objects

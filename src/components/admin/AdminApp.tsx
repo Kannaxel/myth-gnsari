@@ -6,13 +6,15 @@ import { getSupabase } from '@/lib/supabase';
 import HighlightsManager from './HighlightsManager';
 import MembersManager from './MembersManager';
 import GalleryManager from './GalleryManager';
+import UploaderManager from './UploaderManager';
 
-type Tab = 'sorotan' | 'member' | 'galeri';
+type Tab = 'sorotan' | 'member' | 'galeri' | 'uploaders';
 
 const TABS: { id: Tab; label: string }[] = [
   { id: 'sorotan', label: 'Momen Sorotan' },
   { id: 'member', label: 'Foto Member' },
   { id: 'galeri', label: 'Galeri' },
+  { id: 'uploaders', label: 'Akun Upload' },
 ];
 
 export default function AdminApp() {
@@ -195,6 +197,7 @@ export default function AdminApp() {
       {tab === 'sorotan' && <HighlightsManager supabase={supabase} />}
       {tab === 'member' && <MembersManager supabase={supabase} />}
       {tab === 'galeri' && <GalleryManager supabase={supabase} />}
+      {tab === 'uploaders' && <UploaderManager supabase={supabase} />}
     </div>
   );
 }
