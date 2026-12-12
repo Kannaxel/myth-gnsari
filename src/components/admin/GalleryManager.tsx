@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { formatBytes } from '@/lib/compress';
 import { deleteRow, friendlyError, removeFile, updateRow } from '@/lib/admin';
@@ -21,6 +21,8 @@ export default function GalleryManager({ supabase }: { supabase: SupabaseClient 
   const [rows, setRows] = useState<Row[] | null>(null);
   const [albums, setAlbums] = useState<Album[]>([]);
   const [newAlbum, setNewAlbum] = useState('');
+  const [editingAlbumId, setEditingAlbumId] = useState<string | null>(null);
+  const [albumNameDraft, setAlbumNameDraft] = useState('');
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [busyAlbumId, setBusyAlbumId] = useState<string | null>(null);
@@ -88,9 +90,23 @@ export default function GalleryManager({ supabase }: { supabase: SupabaseClient 
     }
   }
 
-  async function renameAlbum(album: Album) {
-    const name = window.prompt('Nama album baru:', album.name)?.trim();
-    if (!name || name === album.name) return;
+  function startRenameAlbum(album: Album) {
+    setEditingAlbumId(album.id);
+    setAlbumNameDraft(album.name);
+    setMsg(null);
+  }
+
+  async function renameAlbum(e: FormEvent<HTMLFormElement>, album: Album) {
+    e.preventDefault();
+    const name = albumNameDraft.trim();
+    if (!name) {
+      setMsg({ ok: false, text: 'Nama album tidak boleh kosong.' });
+      return;
+    }
+    if (name === album.name) {
+      setEditingAlbumId(null);
+      return;
+    }
     if (name.length > 60) {
       setMsg({ ok: false, text: 'Nama album maksimal 60 karakter.' });
       return;
@@ -100,6 +116,7 @@ export default function GalleryManager({ supabase }: { supabase: SupabaseClient 
     try {
       await updateRow(supabase, 'albums', 'id', album.id, { name });
       setAlbums((current) => current.map((a) => (a.id === album.id ? { ...a, name } : a)));
+      setEditingAlbumId(null);
       setMsg({ ok: true, text: `Album diubah menjadi "${name}".` });
     } catch (e) {
       setMsg({ ok: false, text: e instanceof Error ? e.message : 'Gagal mengubah album.' });
@@ -183,20 +200,60 @@ export default function GalleryManager({ supabase }: { supabase: SupabaseClient 
           <ul className="adm-list">
             {albums.map((album) => (
               <li key={album.id} className="adm-row adm-album-row">
-                <div className="adm-body">
-                  <strong className="adm-cap">{album.name}</strong>
-                  <small className="adm-sub">
-                    {rows?.filter((row) => row.album_id === album.id).length ?? 0} foto
-                  </small>
-                </div>
-                <div className="adm-ctrl">
-                  <button type="button" className="adm-btn" disabled={busyAlbumId !== null} onClick={() => renameAlbum(album)}>
-                    Ganti Nama
-                  </button>
-                  <button type="button" className="adm-btn danger" disabled={busyAlbumId !== null} onClick={() => removeAlbum(album)}>
-                    Hapus Album
-                  </button>
-                </div>
+                {editingAlbumId === album.id ? (
+                  <form className="adm-album-edit" onSubmit={(e) => renameAlbum(e, album)}>
+                    <input
+                      className="adm-input"
+                      type="text"
+                      maxLength={60}
+                      required
+                      autoFocus
+                      aria-label={`Nama baru untuk album ${album.name}`}
+                      value={albumNameDraft}
+                      onChange={(e) => setAlbumNameDraft(e.target.value)}
+                    />
+                    <div className="adm-ctrl">
+                      <button type="submit" className="adm-btn" disabled={busyAlbumId !== null}>
+                        {busyAlbumId === album.id ? 'Menyimpan…' : 'Simpan Nama'}
+                      </button>
+                      <button
+                        type="button"
+                        className="adm-btn"
+                        disabled={busyAlbumId !== null}
+                        onClick={() => setEditingAlbumId(null)}
+                      >
+                        Batal
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <>
+                    <div className="adm-body">
+                      <strong className="adm-cap">{album.name}</strong>
+                      <small className="adm-sub">
+                        {rows?.filter((row) => row.album_id === album.id).length ?? 0} foto
+                      </small>
+                    </div>
+                    <div className="adm-ctrl">
+                      <button
+                        type="button"
+                        className="adm-btn"
+                        disabled={busyAlbumId !== null}
+                        onClick={() => startRenameAlbum(album)}
+                      >
+                        Ganti Nama
+                      </button>
+                      <button
+                        type="button"
+                        className="adm-btn danger"
+                        disabled={busyAlbumId !== null}
+                        onClick={() => removeAlbum(album)}
+                      >
+                        Hapus Album
+                      </button>
+                    </div>
+                  </>
+                )}
               </li>
             ))}
           </ul>

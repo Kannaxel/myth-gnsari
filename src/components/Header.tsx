@@ -8,7 +8,7 @@ const links = [
   ['#anggota', 'Anggota'],
   ['#galeri', 'Galeri'],
   ['#agenda', 'Agenda'],
-  ['#gabung', 'Gabung'],
+  ['#Instagram', 'Instagram'],
 ];
 
 export default function Header() {

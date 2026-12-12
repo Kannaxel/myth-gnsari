@@ -1,6 +1,15 @@
 'use client';
 
-import { useEffect, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type DragEvent,
+  type FormEvent,
+  type ReactNode,
+} from 'react';
+import { createPortal } from 'react-dom';
 import type { Session } from '@supabase/supabase-js';
 import { BUCKET, getSupabase } from '@/lib/supabase';
 import { compressImage, formatBytes, PRESETS, type Preset } from '@/lib/compress';
@@ -50,11 +59,46 @@ export default function UploadPanel({ onUploaded }: { onUploaded: (items: Galler
   const [creatingAlbum, setCreatingAlbum] = useState(false);
   const [drag, setDrag] = useState(false);
   const [message, setMessage] = useState('');
+  const [isOpen, setIsOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const openerRef = useRef<HTMLButtonElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const sheetRef = useRef<HTMLElement>(null);
   const itemsRef = useRef<Item[]>([]);
   itemsRef.current = items;
 
   useEffect(() => () => itemsRef.current.forEach((i) => i.preview && URL.revokeObjectURL(i.preview)), []);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    closeRef.current?.focus();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsOpen(false);
+      if (e.key !== 'Tab') return;
+
+      const focusable = sheetRef.current?.querySelectorAll<HTMLElement>(
+        'button:not(:disabled):not([hidden]), input:not(:disabled):not([hidden]), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])',
+      );
+      if (!focusable?.length) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      document.removeEventListener('keydown', onKeyDown);
+      openerRef.current?.focus();
+    };
+  }, [isOpen]);
 
   useEffect(() => {
     if (!supabase) return;
@@ -367,7 +411,7 @@ export default function UploadPanel({ onUploaded }: { onUploaded: (items: Galler
       }
 
       patch(it.id, { status: 'done' });
-      added.push({ id: ins.data.id, src: data.publicUrl, caption, remote: true });
+      added.push({ id: ins.data.id, src: data.publicUrl, caption, remote: true, albumId });
     }
 
     if (added.length) {
@@ -384,30 +428,79 @@ export default function UploadPanel({ onUploaded }: { onUploaded: (items: Galler
 
   const readyCount = items.filter((i) => i.status === 'ready').length;
   const busy = items.some((i) => i.status === 'compressing' || i.status === 'uploading');
+  const trigger = (
+    <button
+      ref={openerRef}
+      type="button"
+      className="btn upload-trigger"
+      aria-haspopup="dialog"
+      aria-expanded={isOpen}
+      onClick={() => setIsOpen(true)}
+    >
+      + Tambah Foto
+    </button>
+  );
+
+  if (!isOpen) return trigger;
+
+  function renderSheet(content: ReactNode) {
+    return createPortal(
+      <div
+        className="upload-sheet-overlay"
+        onMouseDown={(e) => {
+          if (e.target === e.currentTarget) setIsOpen(false);
+        }}
+      >
+        <section
+          ref={sheetRef}
+          className="upload-sheet"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="upload-sheet-title"
+        >
+          <div className="upload-sheet-header">
+            <span className="upload-sheet-handle" aria-hidden="true" />
+            <h2 id="upload-sheet-title">Upload Foto</h2>
+            <button
+              ref={closeRef}
+              type="button"
+              className="upload-sheet-close"
+              aria-label="Tutup upload"
+              onClick={() => setIsOpen(false)}
+            >
+              &times;
+            </button>
+          </div>
+          {content}
+        </section>
+      </div>,
+      document.body,
+    );
+  }
 
   if (!supabase) {
-    return (
+    return renderSheet(
       <div className="upload-panel">
         <h3>Tambah Foto</h3>
         <p className="upload-hint">
           Fitur upload belum aktif. Isi <code>NEXT_PUBLIC_SUPABASE_URL</code> dan{' '}
           <code>NEXT_PUBLIC_SUPABASE_ANON_KEY</code> di <code>.env.local</code>, lalu jalankan ulang server.
         </p>
-      </div>
+      </div>,
     );
   }
 
   if (authLoading) {
-    return (
+    return renderSheet(
       <div className="upload-panel">
         <h3>Tambah Foto</h3>
         <p className="upload-hint">Memeriksa sesi Supabase…</p>
-      </div>
+      </div>,
     );
   }
 
   if (!session) {
-    return (
+    return renderSheet(
       <div className="upload-panel upload-auth">
         <h3>{authMode === 'login' ? 'Login untuk Upload' : 'Daftar Akun Upload'}</h3>
         <p className="upload-hint">
@@ -457,21 +550,21 @@ export default function UploadPanel({ onUploaded }: { onUploaded: (items: Galler
             </button>
           </div>
         </form>
-      </div>
+      </div>,
     );
   }
 
   if (isUploader === null) {
-    return (
+    return renderSheet(
       <div className="upload-panel">
         <h3>Tambah Foto</h3>
         <p className="upload-hint">Memeriksa izin upload…</p>
-      </div>
+      </div>,
     );
   }
 
   if (!isUploader) {
-    return (
+    return renderSheet(
       <div className="upload-panel">
         <h3>Akun Belum Diizinkan</h3>
         <p className="upload-hint">
@@ -487,11 +580,11 @@ export default function UploadPanel({ onUploaded }: { onUploaded: (items: Galler
           </button>
         )}
         <button type="button" className="adm-btn" onClick={signOut}>Keluar</button>
-      </div>
+      </div>,
     );
   }
 
-  return (
+  return renderSheet(
     <div className="upload-panel">
       <h3>Tambah Foto</h3>
       <p className="upload-hint">Foto otomatis dikecilkan di perangkatmu sebelum diunggah, jadi hemat kuota.</p>
@@ -627,6 +720,6 @@ export default function UploadPanel({ onUploaded }: { onUploaded: (items: Galler
           {busy ? 'Tunggu sebentar…' : `Upload ${readyCount} foto`}
         </button>
       )}
-    </div>
+    </div>,
   );
 }

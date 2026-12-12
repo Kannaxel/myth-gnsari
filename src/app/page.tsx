@@ -18,8 +18,8 @@ export default function Home() {
               </h1>
               <p>Ruang kumpul, wadah diskusi, dan tempat tumbuh kembang bersama.</p>
               <div className="cta">
-                <a className="btn" href="#gabung">
-                  Gabung
+                <a className="btn" href="#Instagran">
+                  Instagram Kami
                 </a>
                 <a className="btn alt" href="#galeri">
                   Lihat Dokumentasi
@@ -133,10 +133,10 @@ export default function Home() {
           </div>
         </section>
 
-        <section id="gabung" className="join">
+        <section id="Instagram" className="join">
           <div className="wrap join-wrap">
-            <h2>Ingin Gabung?</h2>
-            <p>Pintu terbuka lebar untuk siapa saja yang ingin bersilaturahmi. Langsung Kunjungi Instagram Kami.</p>
+            <h2>???</h2>
+            <p>Langsung Kunjungi Instagram Kami.</p>
             <a href="https://www.instagram.com/myth.gnsari/" target="_blank" rel="noopener" className="btn">
               @myth.gnsari
             </a>

@@ -1,6 +1,12 @@
 export type Member = { name: string; file: string; ig: string };
 export type Slide = { src: string; caption: string };
-export type GalleryItem = { id: string; src: string; caption: string; remote?: boolean };
+export type GalleryItem = {
+  id: string;
+  src: string;
+  caption: string;
+  remote?: boolean;
+  albumId?: string | null;
+};
 
 export const members: Member[] = [
   { name: 'Gemma', file: 'Gemma.jpg', ig: '@gemma_trianita' },
